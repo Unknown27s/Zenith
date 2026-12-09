@@ -21,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { connection, ensureLocalSession, json } from './api';
+import { connection, ensureLocalSession, json, WorkspaceCredentialsRequired } from './api';
 import type { CarbonEntry, Data, Incident, Page, Run, Source } from './types';
 import DemoLibrary from './DemoLibrary';
 import VideoFindings from './VideoFindings';
@@ -137,9 +137,7 @@ export default function App() {
     const load = async () => {
       try {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
-        if (!connection().base) await ensureLocalSession(signal);
-        if (connection().base && !connection().key)
-          throw new Error('Enter the operator key in Connection Settings for this remote backend.');
+        await ensureLocalSession(signal);
         const [status, sources, runs, events, carbon, notifications] = await Promise.all([
           json<Data['status']>('/status', { signal }),
           json<Source[]>('/sources', { signal }),
@@ -160,6 +158,7 @@ export default function App() {
           setConnecting(false);
           setFailure((error as Error).message);
         }
+        if (error instanceof WorkspaceCredentialsRequired) return;
       }
       if (active) timer = window.setTimeout(load, 4000);
     };

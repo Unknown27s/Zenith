@@ -4,22 +4,29 @@ export function connection() {
 
 let localSessionUntil = 0;
 const localHost = () => ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+export class WorkspaceCredentialsRequired extends Error {}
+
 export async function ensureLocalSession(signal?: AbortSignal) {
   const {base, key} = connection();
-  if (base || key || Date.now() < localSessionUntil) return;
+  if (key) return;
+  if (base || !localHost()) {
+    throw new WorkspaceCredentialsRequired(base
+      ? 'Enter the operator key in Connection Settings for this remote backend.'
+      : 'Connect a workspace backend in Connection Settings, or open Live Workflows to use the browser demo.');
+  }
+  if (Date.now() < localSessionUntil) return;
   let response: Response;
   try {
     response = await fetch('/api/local-session', {method:'POST', credentials:'same-origin', signal:signal || AbortSignal.timeout(10000)});
   } catch {
-    throw new Error(localHost()
-      ? 'No backend responded. Start the laptop app with python start.py --local, or set the backend origin in Connection Settings.'
-      : 'This hosted page cannot reach a backend. Enter your HTTPS backend origin and operator key in Connection Settings, then verify.');
+    throw new Error('No backend responded. Start the laptop app with python start.py --local, or set the backend origin in Connection Settings.');
   }
-  if (!response.ok) throw new Error(!localHost()
-    ? 'Enter the operator key in Connection Settings. If the dashboard and backend use separate addresses, enter the backend HTTPS origin as well.'
-    : response.status === 404 || response.status === 405
-      ? 'An older backend is running. Restart it with python start.py --local.'
-      : 'Local session is unavailable. Use the operator key in Connection Settings, or start the laptop app with python start.py --local.');
+  if (response.status === 403) {
+    throw new WorkspaceCredentialsRequired('Automatic local access is disabled. Enter your operator key in Connection Settings.');
+  }
+  if (!response.ok) throw new Error(response.status === 404 || response.status === 405
+    ? 'Local sign-in is unavailable. Start the full laptop app with python start.py --local, or open Live Workflows for the browser demo.'
+    : 'Local session is unavailable. Use the operator key in Connection Settings, or start the laptop app with python start.py --local.');
   localSessionUntil = Date.now() + 7*3600*1000;
 }
 

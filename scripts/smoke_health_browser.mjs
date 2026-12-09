@@ -122,6 +122,27 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
   assert.deepEqual(errors, []);
   console.log('PASS: disconnected diagnostics, mobile layout, no runtime errors');
+
+  const hosted = await browser.newPage();
+  let sessionPosts = 0;
+  await hosted.route('https://zenith-demo.test/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/local-session') sessionPosts++;
+    const response = await fetch(`${base}${path}`);
+    return route.fulfill({
+      status: response.status,
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+      body: Buffer.from(await response.arrayBuffer()),
+    });
+  });
+  await hosted.goto('https://zenith-demo.test/#overview');
+  await hosted.getByText('Connect a workspace backend in Connection Settings', {exact: false}).waitFor();
+  await hosted.goto('https://zenith-demo.test/#live-workflows');
+  await hosted.getByRole('button', {name: 'Saved cameras', exact: true}).click();
+  await hosted.getByText('Saved-camera workflows require the full Zenith backend.', {exact: false}).waitFor();
+  assert.equal(sessionPosts, 0);
+  await hosted.close();
+  console.log('PASS: hosted dashboard and saved-camera settings skip laptop sign-in');
 } catch (error) {
   console.error('Browser errors:', errors);
   console.error((await page.locator('main').innerText()).slice(0, 10000));
