@@ -4,12 +4,13 @@
 
 Zenith Live Workflows is a planned SaaS product for continuous CCTV monitoring. Customers write a prompt to describe an event, customize the message they want to receive, and choose what should happen when the event is observed. An n8n-style drag-and-drop editor lets them review, edit, and test the workflow before turning it on.
 
-> **Status:** The browser workspace is implemented. It monitors a webcam, local video file, or sample footage while the page is open. Continuous CCTV monitoring and the production workflow runtime are planned.
+> **Status:** The browser demo monitors a webcam, local file, or sample while the page is open. The full Zenith backend also runs saved-camera workflows in the background using short clips. Continuous tracking across clips and a general-purpose workflow runtime are planned.
 
 ## Use the workspace
 
 Open **`/#live-workflows`** or choose **Live Workflows** in the Zenith sidebar. Select a node to edit its settings. Enable the webcam or select a local file or sample, then optionally mark a region in the video monitor. Set the motion threshold in **Motion trigger** and select **Run workflow**. The execution history in the open page shows evidence and alert decisions.
 
+- **Try sample** runs the bundled clip with the default local motion settings. **Save draft** keeps browser settings locally; camera access, selected files, Gemini consent, and demo history are session-only.
 - **Local motion check** detects pixel changes and shows a standard motion alert. It keeps monitoring the webcam while the page is open until stopped.
 - **Gemini evidence review** sends a few timestamped stills only after a motion trigger and with the operator's consent. Set the visual criterion in **Evidence review** and the message instructions in **In-app alert**. A run handles up to three Gemini reviews. Google AI Studio keys stay on the server.
 - **Automatic fallback:** If the primary Gemini key is missing or a review fails, the server tries the optional backup key for the same review. If neither key completes the review, the run switches to local motion alerts. History labels these events as unverified by Gemini, and the browser sends no more review requests until a new run. A valid Gemini result of `no_match` or `unclear` still produces no alert and does not trigger a retry.
@@ -24,6 +25,12 @@ python -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
 Open <http://127.0.0.1:8000/#live-workflows>. For real Gemini locally, add the server-only values from [.env.example](../.env.example) to a private `.env` and add `--env-file .env` to the final command. For hosted setup see [Vercel deployment](DEPLOYMENT.md#vercel-live-workflows-demo-and-workspace-frontend).
+
+## Run a saved-camera workflow
+
+Use the [full Zenith launcher](../HOW_TO_RUN.md), add a permitted source in **Cameras**, and select **Live Workflows → Saved cameras**. Select the camera, get a preview frame, and mark a zone with at least three points. In **Zone + dwell**, choose how long a tracked person must remain inside. **Schedule** can restrict capture to a daily window in the timezone you enter, including overnight. In **Send notification**, select configured Telegram or email recipients if you want alerts.
+
+**Save draft** keeps the settings for that camera. **Publish & start** runs the reviewed version until you stop it, the server shuts down, or storage limits are reached. The page can close while the backend and worker remain running. Already-queued clips can finish after stopping. Matching clips, incidents and delivery states are saved; completed clips with no match and no detected frame gaps are discarded. Tracking resets between clips, so an event spanning a clip boundary can be missed. Workflows do not automatically restart with the server.
 
 ## What it looks like
 

@@ -4,8 +4,10 @@ import os
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, text
 
@@ -27,13 +29,15 @@ def saved_status(camera_id, url=None):
         runtime = _saved.get(camera_id)
         state = runtime['state'] if runtime else {'state': 'stopped', 'last_clip_at': None}
         stored_url = url or (runtime['url'] if runtime else None)
+        workflow = runtime.get('workflow') if runtime else None
         return {'configured': True, 'protocol': streams.protocol(stored_url) or 'unknown',
                 'state': state['state'], 'last_clip_at': state['last_clip_at'],
                 'active': bool(runtime and runtime['thread'].is_alive()),
+                **({'workflow_version': workflow['version']} if workflow else {}),
                 'clip_seconds': CLIP_SECONDS, 'mode': 'bounded clips; shared analysis worker'}
 
 
-def start_saved(owner, camera_id, name, url, rule, approval=None):
+def start_saved(owner, camera_id, name, url, rule, approval=None, *, workflow=None):
     """Each saved input has its own stop event, rule snapshot and capture thread."""
     canonical = streams.canonical(url)
     if not canonical:
@@ -45,7 +49,7 @@ def start_saved(owner, camera_id, name, url, rule, approval=None):
         active = sum(runtime['thread'].is_alive() for runtime in _saved.values())
         if active + bool(_thread and _thread.is_alive()) >= MAX_ACTIVE_CAMERAS:
             raise ValueError('At most three demo inputs can capture at once; all share one analysis worker')
-        runtime = {'stop': threading.Event(), 'url': canonical,
+        runtime = {'stop': threading.Event(), 'url': canonical, 'workflow': workflow,
                    'state': {'state': 'connecting', 'last_clip_at': None, 'owner': owner}}
         runtime['thread'] = threading.Thread(target=_capture,
             args=(owner, rule, approval, runtime, canonical, camera_id, name),
@@ -55,10 +59,12 @@ def start_saved(owner, camera_id, name, url, rule, approval=None):
     return saved_status(camera_id)
 
 
-def stop_saved(camera_id, url=None):
+def stop_saved(camera_id, url=None, *, workflow_only=False):
     with _lock:
         runtime = _saved.get(camera_id)
         if runtime:
+            if workflow_only and not runtime.get('workflow'):
+                raise ValueError('This camera was started from Cameras. Stop it there.')
             runtime['stop'].set()
             runtime['state']['state'] = 'stopping' if runtime['thread'].is_alive() else 'stopped'
     return saved_status(camera_id, url)
@@ -153,6 +159,13 @@ def stop(owner=None):
     return status(owner)
 
 
+def within_schedule(schedule, now):
+    """Daily start-inclusive/end-exclusive window in the camera's selected timezone."""
+    local = now.astimezone(ZoneInfo(schedule['timezone'])).strftime('%H:%M')
+    start, end = schedule['start'], schedule['end']
+    return start <= local < end if start < end else local >= start or local < end
+
+
 def _capture(owner, rule, vision_authorization=None, runtime=None, input_url=None, camera_id=None, camera_name=None):
     import cv2
 
@@ -162,9 +175,21 @@ def _capture(owner, rule, vision_authorization=None, runtime=None, input_url=Non
     source_name = camera_name or source_protocol
     seconds = clip_seconds(rule)
     resolver_input = input_url or source_url()
+    workflow = runtime.get('workflow') if runtime else None
+    schedule = workflow.get('schedule') if workflow else None
+
+    def scheduled():
+        return not schedule or within_schedule(schedule, datetime.now(UTC))
+
     delay = 5
     try:
         while not stop_event.is_set():
+            if not scheduled():
+                with _lock:
+                    state['state'] = 'waiting for scheduled hours'
+                delay = 5
+                stop_event.wait(2)
+                continue
             with Session() as session:
                 sources = list(session.scalars(select(Source).where(Source.owner == owner)))
                 count = len(sources)
@@ -182,10 +207,24 @@ def _capture(owner, rule, vision_authorization=None, runtime=None, input_url=Non
                 continue
             try:
                 url = streams.resolve(input_url) if input_url else capture_url()
+            except youtube.LiveResolveError as error:
+                if not workflow or error.code not in {
+                    'timeout', 'unknown', 'not_started', 'hls_unreachable', 'hls_http_error',
+                }:
+                    with _lock:
+                        state['state'] = 'capture failed'
+                    return
+                with _lock:
+                    state['state'] = 'reconnecting'
+                stop_event.wait(delay)
+                delay = min(60, delay * 2)
+                continue
             except ValueError:
                 with _lock:
                     state['state'] = 'capture failed'
                 return
+            if stop_event.is_set() or not scheduled():
+                continue
             cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [
                 cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000])
             if not cap.isOpened():
@@ -207,9 +246,9 @@ def _capture(owner, rule, vision_authorization=None, runtime=None, input_url=Non
             last_frame_at = start_at
             width = height = 0
             try:
-                while not stop_event.is_set() and time.monotonic() - start_at < seconds:
+                while not stop_event.is_set() and scheduled() and time.monotonic() - start_at < seconds:
                     ok, frame = cap.read()
-                    if not ok:
+                    if not ok or not scheduled():
                         break
                     if writer is None:
                         height, width = frame.shape[:2]
@@ -234,7 +273,7 @@ def _capture(owner, rule, vision_authorization=None, runtime=None, input_url=Non
             if stop_event.is_set() or frames < 10 or not path.is_file() or path.stat().st_size > min(MAX_UPLOAD, remaining) or not preview.is_file():
                 path.unlink(missing_ok=True)
                 preview.unlink(missing_ok=True)
-                if not stop_event.is_set():
+                if not stop_event.is_set() and scheduled():
                     if not frames:
                         streams.forget(resolver_input)
                     with _lock:
@@ -265,12 +304,14 @@ def _capture(owner, rule, vision_authorization=None, runtime=None, input_url=Non
                     'name': f'{source_name} clip · {time.strftime("%Y-%m-%d %H:%M:%S")}',
                     'file': path.name, 'duration': duration, 'fps': 10, 'width': width,
                     'height': height, 'input_type': source_protocol.lower(), 'bytes': path.stat().st_size,
-                    'camera_id': camera_id, 'camera_name': camera_name}))
+                    'camera_id': camera_id, 'camera_name': camera_name,
+                    **({'workflow_pending': True} if workflow else {})}))
                 session.add(Run(owner=owner, payload={
                     'source_id': source_id, 'source_name': f'{source_name} clip · {source_id[:8]}',
                     'camera_id': camera_id, 'camera_name': camera_name,
                     'rule': rule, 'progress': 0, 'stage': 'Waiting for analysis worker',
                     'counts': {}, 'coverage': 'pending',
+                    **({'workflow_version': workflow['version'], 'workflow_schedule': schedule} if workflow else {}),
                     **({'vision_authorization': vision_authorization} if vision_authorization else {})}))
                 session.commit()
             with _lock:

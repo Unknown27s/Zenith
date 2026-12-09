@@ -44,23 +44,47 @@ def claim():
         if attempts > 3:
             row.status = 'failed'
             row.payload = {**row.payload, 'error': 'Worker interrupted repeatedly; create a new run', 'coverage': 'incomplete'}
+            release_workflow_source(session, row)
             session.commit()
             return None
         session.commit()
         return row.id, token
 
 
-def update_run(run_id, token, **changes):
+def release_workflow_source(session, run, discard_unmatched=False):
+    if not run.payload.get('workflow_version'):
+        return None
+    source = session.get(Source, run.payload['source_id'])
+    if source is None or not source.payload.get('workflow_pending'):
+        return None
+    if discard_unmatched and session.scalar(select(Incident.id).where(Incident.run_id == run.id).limit(1)) is None:
+        # Match and failure clips stay available to operators. An ordinary upload is never removed here.
+        artifacts = (DATA / 'sources' / source.payload['file'], DATA / 'sources' / f'{source.id}.jpg')
+        session.delete(run)
+        session.delete(source)
+        return artifacts
+    source.payload = {key: value for key, value in source.payload.items() if key != 'workflow_pending'}
+    return None
+
+
+def update_run(run_id, token, *, discard_unmatched=False, **changes):
+    artifacts = None
     with Session() as session:
         row = session.get(Run, run_id)
-        if row.lease_token != token or row.status != 'processing':
+        if row is None or row.lease_token != token or row.status != 'processing':
             raise RuntimeError('Worker lease lost')
         status = changes.pop('status', None)
         row.payload = {**row.payload, **changes}
         row.lease = time.time() + 90
         if status:
             row.status = status
+            artifacts = release_workflow_source(session, row, discard_unmatched)
         session.commit()
+    for path in artifacts or ():
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning('Could not remove a temporary workflow clip artifact')
 
 
 def rule_fingerprint(rule):
@@ -188,6 +212,8 @@ def save_incident(run, token, frame_index, timestamp, title, detail, frames, aut
             'run_id': run.id, 'source_id': run.payload['source_id'], 'source_name': run.payload['source_name'],
             'camera_id': run.payload.get('camera_id'), 'camera_name': run.payload.get('camera_name'),
             'source_seconds': round(timestamp, 3), 'processed_at': time.time(), 'title': title, 'detail': detail,
+            **({'workflow_version': run.payload['workflow_version'],
+                'workflow_schedule': run.payload.get('workflow_schedule')} if run.payload.get('workflow_version') else {}),
             'severity': 'review' if run.payload['rule']['capability'] == 'machine_activity' else 'attention',
             'rule_version': 'v2', 'rule_name': run.payload['rule']['name'], 'frames': names,
             'detector_settings': {key: run.payload['rule'].get(key) for key in ('confidence', 'image_size', 'iou_threshold', 'analysis_fps', 'vehicle_classes', 'action_confidence')},
@@ -460,14 +486,14 @@ def analyze(run_id, token):
             raise ValueError('Video decode ended before expected duration; coverage incomplete')
         # Do not manufacture an after frame if the source ended before it existed.
         coverage = 'partial: source frame gaps' if frame_gaps else 'sampled file coverage; detector accuracy unvalidated'
-        update_run(run_id, token, status='completed', progress=100, stage='Analysis complete', counts=counts, directions=directions,
-                    activity_seconds=round(activity_seconds,3), source_seconds=last_t,
-                    coverage=coverage, findings=run_findings(rule, counts, activity_seconds, event_count, coverage),
-                   timestamp_basis='frame index / metadata FPS fallback (re-encode variable-rate sources)' if timestamp_fallback else 'decoded source timestamps',
-                   analysis_fps=round(fps/step,2), completed_at=time.time(),
-                   **({'crossings': crossings} if rule['capability'] == 'traffic' else {}))
     finally:
         cap.release()
+    update_run(run_id, token, status='completed', progress=100, stage='Analysis complete', counts=counts, directions=directions,
+               activity_seconds=round(activity_seconds,3), source_seconds=last_t,
+               coverage=coverage, findings=run_findings(rule, counts, activity_seconds, event_count, coverage),
+               timestamp_basis='frame index / metadata FPS fallback (re-encode variable-rate sources)' if timestamp_fallback else 'decoded source timestamps',
+               analysis_fps=round(fps/step,2), completed_at=time.time(), discard_unmatched=not frame_gaps,
+               **({'crossings': crossings} if rule['capability'] == 'traffic' else {}))
 
 
 def deliver_notifications():

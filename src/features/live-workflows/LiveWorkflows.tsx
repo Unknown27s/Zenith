@@ -2,6 +2,7 @@ import { ArrowLeft, Play, Scan, Square, Video, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import WorkflowCanvas, {steps, type StepId} from './WorkflowCanvas';
 import { fullFrame, reviewEvidence, watchMotion, type Frame, type Region } from './monitor';
+import CameraWorkflow from './CameraWorkflow';
 import './live-workflows.css';
 
 const example = 'A person is visible in the watched area.';
@@ -29,18 +30,45 @@ function point(event: PointerEvent<HTMLElement>): Point {
   return {x: clamp((event.clientX - rect.left) / rect.width), y: clamp((event.clientY - rect.top) / rect.height)};
 }
 
-export default function LiveWorkflows() {
-  const [condition, setCondition] = useState(example);
-  const [message, setMessage] = useState(defaultMessage);
-  const [source, setSource] = useState<Source>('webcam');
+const browserDraftKey = 'zenith.live-workflows.browser-draft';
+type BrowserDraft = {
+  condition: string; message: string; source: Source; region: Region;
+  threshold: number; dwell: number; mode: 'replay' | 'gemini';
+};
+
+function readBrowserDraft(): Partial<BrowserDraft> {
+  try {
+    const draft: Partial<BrowserDraft> = JSON.parse(localStorage.getItem(browserDraftKey) ?? '{}');
+    const r = draft.region;
+    return {
+      condition: typeof draft.condition === 'string' ? draft.condition.slice(0, 400) : undefined,
+      message: typeof draft.message === 'string' ? draft.message.slice(0, 240) : undefined,
+      source: draft.source === 'sample' || draft.source === 'file' ? draft.source : 'webcam',
+      region: r && r.x >= 0 && r.y >= 0 && r.width >= .08 && r.height >= .08 &&
+        r.x + r.width <= 1 && r.y + r.height <= 1 &&
+        (r.width < 1 || r.height < 1) ? r : fullFrame,
+      threshold: [0.012, 0.025, 0.07].some(value => value === draft.threshold) ? draft.threshold : undefined,
+      dwell: [0.17, 0.5, 1].some(value => value === draft.dwell) ? draft.dwell : undefined,
+      mode: draft.mode === 'gemini' ? 'gemini' : 'replay',
+    };
+  } catch {
+    return {};
+  }
+}
+
+function BrowserWorkflow() {
+  const [savedDraft] = useState(readBrowserDraft);
+  const [condition, setCondition] = useState(savedDraft.condition ?? example);
+  const [message, setMessage] = useState(savedDraft.message ?? defaultMessage);
+  const [source, setSource] = useState<Source>(savedDraft.source ?? 'webcam');
   const [file, setFile] = useState<File>();
   const [fileUrl, setFileUrl] = useState('');
-  const [region, setRegion] = useState(fullFrame);
+  const [region, setRegion] = useState(savedDraft.region ?? fullFrame);
   const [drawing, setDrawing] = useState(false);
   const [draftRegion, setDraftRegion] = useState<Region | null>(null);
-  const [threshold, setThreshold] = useState(0.025);
-  const [dwell, setDwell] = useState(0.17);
-  const [mode, setMode] = useState<'replay' | 'gemini'>('replay');
+  const [threshold, setThreshold] = useState(savedDraft.threshold ?? 0.025);
+  const [dwell, setDwell] = useState(savedDraft.dwell ?? 0.17);
+  const [mode, setMode] = useState<'replay' | 'gemini'>(savedDraft.mode ?? 'replay');
   const [inspector, setInspector] = useState<StepId>('source');
   const [consent, setConsent] = useState(false);
   const [graphReady, setGraphReady] = useState(true);
@@ -51,6 +79,9 @@ export default function LiveWorkflows() {
   const [status, setStatus] = useState('Ready to start');
   const [error, setError] = useState('');
   const [history, setHistory] = useState<Execution[]>([]);
+  const [draftNotice, setDraftNotice] = useState('');
+  const [trySample, setTrySample] = useState(false);
+  const [canvasVersion, setCanvasVersion] = useState(0);
   const corner = useRef<Point | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
@@ -59,10 +90,7 @@ export default function LiveWorkflows() {
   const eventId = useRef(0);
 
   useEffect(() => {
-    const originalTitle = document.title;
-    document.title = 'Zenith · Live Workflows';
     return () => {
-      document.title = originalTitle;
       cameraRequest.current++;
       stream.current?.getTracks().forEach(track => track.stop());
       run.current?.abort.abort();
@@ -216,21 +244,46 @@ export default function LiveWorkflows() {
   const step = steps.find(item => item.id === inspector)!;
   const sourceName = source === 'file' ? file?.name ?? 'No video selected' : cameraNames[source];
 
-  return <main className="lw-page">
-    <header className="lw-header">
-      <nav aria-label="Breadcrumb" className="lw-breadcrumb">
-        <a href="#overview" className="lw-back"><ArrowLeft size={16} aria-hidden="true"/> zenith<span>.</span></a>
-        <span className="lw-divider" aria-hidden="true"/>
-        <span aria-current="page">Live Workflows</span>
-      </nav>
-      <a href="#cameras" className="lw-button"><Video size={16} aria-hidden="true"/> Cameras</a>
-    </header>
+  useEffect(() => {
+    if (!trySample || blocked || source !== 'sample' || mode !== 'replay') return;
+    setTrySample(false);
+    void start();
+  }, [trySample, blocked, source, mode]);
+
+  function runSample() {
+    if (cameraOpen) closeCamera();
+    if (source !== 'sample') setVideoReady(false);
+    setSource('sample');
+    setRegion(fullFrame);
+    setThreshold(0.025);
+    setDwell(0.17);
+    setMode('replay');
+    setConsent(false);
+    setError('');
+    setCanvasVersion(value => value + 1);
+    setTrySample(true);
+  }
+
+  function saveDraft() {
+    const draft: BrowserDraft = {condition, message, source, region: source === 'file' ? fullFrame : region,
+      threshold, dwell, mode};
+    try {
+      localStorage.setItem(browserDraftKey, JSON.stringify(draft));
+      setDraftNotice(source === 'file' ? 'Draft saved in this browser. Choose the local file again next time.' : 'Draft saved in this browser.');
+    } catch {
+      setDraftNotice('This browser did not allow saving the draft.');
+    }
+  }
+
+  return <>
     <div className="lw-intro">
       <div>
-        <h1>Live Workflows</h1>
-        <p>Connect video, define what to watch for, and review the resulting alerts.</p>
+        <h2>Browser session</h2>
+        <p>Try a sample, use your webcam, or run a local clip.</p>
       </div>
       <div className="lw-run-controls">
+        <button type="button" className="lw-button" disabled={running || opening || trySample} onClick={runSample}>Try sample</button>
+        <button type="button" className="lw-button" disabled={running || opening} onClick={saveDraft}>Save draft</button>
         <span className="lw-pill lw-run-state" data-running={running}><span aria-hidden="true"/>{running ? 'Running' : 'Idle'}</span>
         {running ? <button type="button" className="lw-primary" onClick={() => { if (run.current) finish(run.current, 'Stopped'); }}>
           <Square size={15} aria-hidden="true"/> Stop workflow</button> :
@@ -239,8 +292,9 @@ export default function LiveWorkflows() {
             <Play size={16} aria-hidden="true"/> Run workflow</button>}
       </div>
     </div>
+    {draftNotice && <p className="lw-state" role="status">{draftNotice}</p>}
     <div className="lw-editor">
-      <WorkflowCanvas onReady={setGraphReady} locked={running} activeStep={inspector} onInspect={setInspector}/>
+      <WorkflowCanvas key={canvasVersion} onReady={setGraphReady} locked={running} activeStep={inspector} onInspect={setInspector}/>
       <section className="lw-card lw-settings" aria-labelledby="lw-config-title">
         <div className="lw-card-heading">
           <h2 id="lw-config-title">Node settings</h2>
@@ -254,6 +308,7 @@ export default function LiveWorkflows() {
             <label>Video input
               <select value={source} onChange={event => {
                 if (cameraOpen) closeCamera();
+                setTrySample(false);
                 setSource(event.target.value as Source);
                 setVideoReady(false);
                 setError('');
@@ -336,7 +391,8 @@ export default function LiveWorkflows() {
             src={source === 'sample' ? samplePath : source === 'file' ? fileUrl || undefined : undefined}
             poster={source === 'sample' ? '/examples/people-zone.webp' : undefined}
             onLoadedData={() => setVideoReady(true)} onCanPlay={() => setVideoReady(true)} onEnded={endClip}
-            onError={() => {
+             onError={() => {
+               setTrySample(false);
               setVideoReady(false);
               setError('This video could not be loaded. Try the bundled clip or a supported video file.');
               if (run.current) finish(run.current, 'Video stopped');
@@ -405,5 +461,36 @@ export default function LiveWorkflows() {
         })}
       </section>
     </div>
+  </>;
+}
+
+export default function LiveWorkflows() {
+  const [cameraMode, setCameraMode] = useState(false);
+  useEffect(() => {
+    const originalTitle = document.title;
+    document.title = 'Zenith · Live Workflows';
+    return () => { document.title = originalTitle; };
+  }, []);
+
+  return <main className="lw-page">
+    <header className="lw-header">
+      <nav aria-label="Breadcrumb" className="lw-breadcrumb">
+        <a href="#overview" className="lw-back"><ArrowLeft size={16} aria-hidden="true"/> zenith<span>.</span></a>
+        <span className="lw-divider" aria-hidden="true"/>
+        <span aria-current="page">Live Workflows</span>
+      </nav>
+      <a href="#cameras" className="lw-button"><Video size={16} aria-hidden="true"/> Cameras</a>
+    </header>
+    <div className="lw-intro">
+      <div>
+        <h1>Live Workflows</h1>
+        <p>Connect video, define what to watch for, and review the resulting alerts.</p>
+      </div>
+      <div className="lw-mode-switch" role="group" aria-label="Workflow mode">
+        <button type="button" className="lw-button" aria-pressed={!cameraMode} onClick={() => setCameraMode(false)}>Browser demo</button>
+        <button type="button" className="lw-button" aria-pressed={cameraMode} onClick={() => setCameraMode(true)}>Saved cameras</button>
+      </div>
+    </div>
+    {cameraMode ? <CameraWorkflow/> : <BrowserWorkflow/>}
   </main>;
 }

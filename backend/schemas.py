@@ -1,5 +1,6 @@
 import math
-from typing import Literal
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
@@ -105,6 +106,40 @@ class CameraRequest(StrictModel):
 
 class CameraRuleRequest(StrictModel):
     rule: Rule
+
+
+class WorkflowSchedule(StrictModel):
+    start: str = Field(pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
+    end: str = Field(pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
+    timezone: str = Field(min_length=1, max_length=80)
+
+    @model_validator(mode='after')
+    def valid_window(self):
+        if self.start == self.end:
+            raise ValueError('Schedule start and end must differ. Turn off the schedule to run all day.')
+        try:
+            ZoneInfo(self.timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError('Use an IANA timezone such as Asia/Kolkata or America/New_York') from None
+        return self
+
+
+WorkflowCoordinate = Annotated[float, Field(ge=0, le=1)]
+
+
+class CameraWorkflowDraft(StrictModel):
+    name: str = Field(min_length=1, max_length=100, pattern=r'\S')
+    points: list[tuple[WorkflowCoordinate, WorkflowCoordinate]] = Field(default_factory=list, max_length=12)
+    dwell_seconds: float = Field(default=2, ge=0.2, le=120)
+    schedule: WorkflowSchedule | None = None
+    recipients: list[Annotated[str, Field(min_length=1, max_length=254)]] = Field(default_factory=list, max_length=5)
+    alert_cooldown_seconds: float = Field(default=300, ge=0, le=86400)
+
+    def zone_rule(self):
+        # Use the same geometry, recipient and detector settings as the existing worker.
+        return Rule(capability='zone', name=self.name.strip(), points=self.points,
+                    dwell_seconds=self.dwell_seconds, recipients=self.recipients,
+                    alert_cooldown_seconds=self.alert_cooldown_seconds, confirmed=True)
 
 
 class CameraInputRequest(StrictModel):

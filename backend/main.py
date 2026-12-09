@@ -16,12 +16,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 from sqlalchemy import func, select, text
 
 from .config import ALL_RECIPIENTS, DATA, MAX_DURATION, MAX_UPLOAD, STORAGE_LIMIT, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_IDS, TELEGRAM_SEND_EVIDENCE, TOKEN
 from .carbon_defaults import COMMON_FACTORS
 from .db import CameraInput, Carbon, EmissionFactor, Equipment, Incident, Notification, OperatorKey, Run, RunSummary, Session, Source, VisionReview, engine, init_db, serialize
-from .schemas import Action, CameraInputRequest, CameraRequest, CameraRuleRequest, CarbonRequest, CrossingReviewRequest, EmissionFactorRequest, EquipmentRequest, EquipmentStateRequest, OperatorKeyRequest, PreferencesRequest, ProposalRequest, RunRequest, VisionReviewRequest
+from .schemas import Action, CameraInputRequest, CameraRequest, CameraRuleRequest, CameraWorkflowDraft, CarbonRequest, CrossingReviewRequest, EmissionFactorRequest, EquipmentRequest, EquipmentStateRequest, OperatorKeyRequest, PreferencesRequest, ProposalRequest, RunRequest, VisionReviewRequest
 from . import camera, vision, live_preview, preferences, proposal, streams
 from .models import ACTION_UPLOAD, action_checkpoint, model_status
 from .alerts import telegram_probe, telegram_send
@@ -306,6 +307,15 @@ def camera_input_view(row):
             'health': camera.saved_status(row.id, row.payload['url']), 'live': live_preview.status(row.id)}
 
 
+def lock_camera_input(session, camera_id, identity):
+    if session.bind.dialect.name == 'sqlite':
+        session.execute(text('BEGIN IMMEDIATE'))
+    else:
+        session.execute(select(CameraInput.id).where(
+            CameraInput.id == camera_id, CameraInput.owner == identity).with_for_update())
+    return owned(session, CameraInput, camera_id, identity)
+
+
 @app.get('/api/cameras')
 def camera_inputs(identity=Depends(owner)):
     with Session() as session:
@@ -339,11 +349,7 @@ def add_camera_input(body: CameraInputRequest, identity=Depends(owner)):
 @app.post('/api/cameras/{camera_id}/remove')
 def remove_camera_input(camera_id: str, identity=Depends(owner)):
     with Session() as session:
-        if session.bind.dialect.name == 'sqlite':
-            session.execute(text('BEGIN IMMEDIATE'))
-        else:
-            session.execute(select(CameraInput.id).where(CameraInput.id == camera_id).with_for_update())
-        row = owned(session, CameraInput, camera_id, identity)
+        row = lock_camera_input(session, camera_id, identity)
         try:
             live_preview.forget(row.id)
             camera.forget_saved(row.id)
@@ -374,11 +380,7 @@ def start_camera_input(camera_id: str, body: CameraRequest, identity=Depends(own
         raise HTTPException(409, 'Start the analysis worker before starting a camera')
     with Session() as session:
         # Serialize start/remove for this saved record. The connector is single-process.
-        if session.bind.dialect.name == 'sqlite':
-            session.execute(text('BEGIN IMMEDIATE'))
-        else:
-            session.execute(select(CameraInput.id).where(CameraInput.id == camera_id).with_for_update())
-        row = owned(session, CameraInput, camera_id, identity)
+        row = lock_camera_input(session, camera_id, identity)
         try:
             approval = vision.authorization(body.vision_provider, body.vision_consent) if body.vision_provider else None
             result = camera.start_saved(identity, row.id, row.payload['name'], row.payload['url'],
@@ -396,7 +398,7 @@ def save_camera_rule(camera_id: str, body: CameraRuleRequest, identity=Depends(o
     check_model(body.rule)
     check_recipients(body.rule)
     with Session() as session:
-        row = owned(session, CameraInput, camera_id, identity)
+        row = lock_camera_input(session, camera_id, identity)
         row.payload = {**row.payload, 'last_rule': body.rule.model_dump()}
         session.commit()
         return camera_input_view(row)
@@ -409,14 +411,108 @@ def stop_camera_input(camera_id: str, identity=Depends(owner)):
         return camera.stop_saved(row.id, row.payload['url'])
 
 
+def workflow_camera_view(row):
+    return {'id': row.id, 'name': row.payload['name'], **camera.saved_status(row.id, row.payload['url'])}
+
+
+@app.get('/api/camera-workflows')
+def list_workflow_cameras(identity=Depends(owner)):
+    with Session() as session:
+        cameras = session.scalars(select(CameraInput).where(
+            CameraInput.owner == identity).order_by(CameraInput.created))
+        return {'cameras': [workflow_camera_view(row) for row in cameras], 'recipients': ALL_RECIPIENTS}
+
+
+@app.get('/api/camera-workflows/{camera_id}')
+def get_camera_workflow(camera_id: str, identity=Depends(owner)):
+    with Session() as session:
+        camera_row = owned(session, CameraInput, camera_id, identity)
+        published = camera_row.payload.get('workflow_published') or {}
+        incidents = list(session.scalars(select(Incident).where(
+            Incident.owner == identity, Incident.payload['camera_id'].as_string() == camera_id,
+            Incident.payload['workflow_version'].as_integer().is_not(None)
+        ).order_by(Incident.created.desc()).limit(12)))
+        notice_ids = [notice for event in incidents for notice in event.payload['alert'].get('notification_ids', [])]
+        notices = {row.id: row for row in session.scalars(select(Notification).where(
+            Notification.owner == identity, Notification.id.in_(notice_ids)))} if notice_ids else {}
+        latest = session.scalar(select(Run).where(
+            Run.owner == identity, Run.payload['camera_id'].as_string() == camera_id,
+            Run.payload['workflow_version'].as_integer() == published.get('version', 0)
+        ).order_by(Run.created.desc()).limit(1))
+        return {
+            'camera': workflow_camera_view(camera_row),
+            'draft': camera_row.payload.get('workflow_draft'),
+            'published_version': published.get('version'),
+            'latest_analysis': {'status': latest.status, 'stage': latest.payload.get('stage'), 'created': latest.created,
+                                'error': latest.payload.get('error')} if latest else None,
+            'incidents': [
+                {**serialize(event), 'notifications': [
+                    {'id': notice.id, 'recipient': notice.payload['recipient'], 'status': notice.status,
+                     'error': notice.payload.get('error')}
+                    for item in event.payload['alert'].get('notification_ids', [])
+                    if (notice := notices.get(item)) is not None
+                ]} for event in incidents
+            ],
+        }
+
+
+@app.post('/api/camera-workflows/{camera_id}/draft')
+def save_camera_workflow(camera_id: str, body: CameraWorkflowDraft, identity=Depends(owner)):
+    draft = body.model_dump(mode='json')
+    with Session() as session:
+        row = lock_camera_input(session, camera_id, identity)
+        row.payload = {**row.payload, 'workflow_draft': draft}
+        session.commit()
+    return draft
+
+
+@app.post('/api/camera-workflows/{camera_id}/start', status_code=202)
+def start_camera_workflow(camera_id: str, body: CameraWorkflowDraft, identity=Depends(owner)):
+    try:
+        rule = body.zone_rule()
+    except ValidationError as error:
+        raise HTTPException(422, '; '.join(issue['msg'] for issue in error.errors())) from error
+    check_recipients(rule)
+    heartbeat = DATA / 'worker.heartbeat'
+    if not heartbeat.exists() or time.time() - heartbeat.stat().st_mtime > 45:
+        raise HTTPException(409, 'Start the analysis worker before starting a workflow')
+    draft = body.model_dump(mode='json')
+    with Session() as session:
+        row = lock_camera_input(session, camera_id, identity)
+        previous = row.payload.get('workflow_published') or {}
+        version = previous.get('version', 0)
+        if previous.get('draft') != draft:
+            version += 1
+        try:
+            result = camera.start_saved(identity, row.id, row.payload['name'], row.payload['url'],
+                                        rule.model_dump(), workflow={'version': version, 'schedule': draft['schedule']})
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        row.payload = {**row.payload, 'workflow_draft': draft,
+                       'workflow_published': {'version': version, 'draft': draft}}
+        try:
+            session.commit()
+        except Exception:
+            camera.stop_saved(camera_id, workflow_only=True)
+            raise
+        return {'camera': {'id': row.id, 'name': row.payload['name'], **result}, 'published_version': version}
+
+
+@app.post('/api/camera-workflows/{camera_id}/stop')
+def stop_camera_workflow(camera_id: str, identity=Depends(owner)):
+    with Session() as session:
+        row = lock_camera_input(session, camera_id, identity)
+        try:
+            result = camera.stop_saved(row.id, row.payload['url'], workflow_only=True)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        return {'id': row.id, 'name': row.payload['name'], **result}
+
+
 @app.post('/api/cameras/{camera_id}/live/start', status_code=202)
 def start_camera_preview(camera_id: str, identity=Depends(owner)):
     with Session() as session:
-        if session.bind.dialect.name == 'sqlite':
-            session.execute(text('BEGIN IMMEDIATE'))
-        else:
-            session.execute(select(CameraInput.id).where(CameraInput.id == camera_id).with_for_update())
-        row = owned(session, CameraInput, camera_id, identity)
+        row = lock_camera_input(session, camera_id, identity)
         try:
             return live_preview.start(row.id, row.payload['url'])
         except ValueError as exc:
@@ -445,7 +541,9 @@ def camera_preview_frame(camera_id: str, identity=Depends(owner)):
 @app.get('/api/sources')
 def sources(identity=Depends(owner)):
     with Session() as session:
-        return [serialize(x) for x in session.scalars(select(Source).where(Source.owner == identity).order_by(Source.created.desc()))]
+        return [serialize(x) for x in session.scalars(select(Source).where(
+            Source.owner == identity, Source.payload['workflow_pending'].as_boolean().is_not(True)
+        ).order_by(Source.created.desc()))]
 
 
 @app.get('/api/samples')
@@ -610,6 +708,8 @@ def create_run(body: RunRequest, identity=Depends(owner)):
         elif session.bind.dialect.name == 'postgresql':
             session.execute(select(func.pg_advisory_xact_lock(int(identity[:15], 16))))
         source = owned(session, Source, body.source_id, identity)
+        if source.payload.get('workflow_pending'):
+            raise HTTPException(409, 'This clip is still being checked by a camera workflow')
         active = session.scalar(select(func.count()).select_from(Run).where(Run.owner == identity, Run.status.in_(['queued', 'processing'])))
         if active >= 3:
             raise HTTPException(429, 'Three jobs are already pending; wait for one to finish')
