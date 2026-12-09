@@ -41,6 +41,16 @@ class ReviewResult(BaseModel):
     draft: str = Field(max_length=500)
 
 
+@router.get('/health')
+async def health():
+    key = os.getenv('GEMINI_API_KEY', '').strip()
+    model = os.getenv('GEMINI_MODEL', DEFAULT_MODEL).strip()
+    configured = bool(key) and bool(re.fullmatch(r'gemini-[a-z0-9.-]{1,80}', model))
+    return {'status': 'ok', 'service': 'zenith-live-workflows',
+            'gemini': 'configured' if configured else 'not_configured',
+            'model': model if configured else None}
+
+
 @router.post('/review')
 async def review(request: Request):
     key = os.getenv('GEMINI_API_KEY', '').strip()

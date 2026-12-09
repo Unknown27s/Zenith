@@ -46,6 +46,8 @@ This is not a self-contained executable: Python/uv and first-install internet ar
 
 After changing an environment variable, redeploy so the new deployment picks it up. The default **Local motion check** works without a key. If Gemini fails during a run, the same workflow continues with labelled local motion alerts until restarted.
 
+Check the deployment at `https://YOUR-PROJECT.vercel.app/api/workflow-demo/health`. It returns `"status": "ok"` and `"gemini": "configured"` or `"not_configured"` without calling Google or exposing the key. A 404 means the deployment is not serving the FastAPI entrypoint (check the framework preset and that `app.py` is at the repository root).
+
 Gemini reviews have no app-level login. If the deployment is public, anyone who can reach the endpoint can use the demo's Gemini quota. The browser's per-run cap does not apply to direct requests.
 
 ### Connect the full workspace
