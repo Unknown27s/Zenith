@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 router = APIRouter(prefix='/api/workflow-demo')
 MAX_BODY = 450_000
 DEFAULT_MODEL = 'gemini-3.5-flash-lite'
+REVIEW_TIMEOUT = 22
+PRIMARY_TIMEOUT_WITH_BACKUP = 11
 
 
 class EvidenceFrame(BaseModel):
@@ -41,21 +43,31 @@ class ReviewResult(BaseModel):
     draft: str = Field(max_length=500)
 
 
+def gemini_settings() -> tuple[str, list[str]]:
+    model = os.getenv('GEMINI_MODEL', '').strip() or DEFAULT_MODEL
+    keys = []
+    for name in ('GEMINI_API_KEY', 'GEMINI_BACKUP_API_KEY'):
+        key = os.getenv(name, '').strip()
+        if key and key not in keys:
+            keys.append(key)
+    if not re.fullmatch(r'gemini-[a-z0-9.-]{1,80}', model):
+        keys = []
+    return model, keys
+
+
 @router.get('/health')
 async def health():
-    key = os.getenv('GEMINI_API_KEY', '').strip()
-    model = os.getenv('GEMINI_MODEL', DEFAULT_MODEL).strip()
-    configured = bool(key) and bool(re.fullmatch(r'gemini-[a-z0-9.-]{1,80}', model))
+    model, keys = gemini_settings()
     return {'status': 'ok', 'service': 'zenith-live-workflows',
-            'gemini': 'configured' if configured else 'not_configured',
-            'model': model if configured else None}
+            'gemini': 'configured' if keys else 'not_configured',
+            'backup_configured': len(keys) == 2,
+            'model': model if keys else None}
 
 
 @router.post('/review')
 async def review(request: Request):
-    key = os.getenv('GEMINI_API_KEY', '').strip()
-    model = os.getenv('GEMINI_MODEL', DEFAULT_MODEL).strip()
-    if not key or not re.fullmatch(r'gemini-[a-z0-9.-]{1,80}', model):
+    model, keys = gemini_settings()
+    if not keys:
         raise HTTPException(503, 'Gemini review is not configured.')
     if request.headers.get('content-type', '').split(';')[0].strip() != 'application/json':
         raise HTTPException(415, 'Expected JSON evidence.')
@@ -113,7 +125,29 @@ async def review(request: Request):
         },
     }
     try:
-        async with asyncio.timeout(22), httpx.AsyncClient(timeout=18, trust_env=False) as client:
+        async with asyncio.timeout(REVIEW_TIMEOUT), httpx.AsyncClient(timeout=18, trust_env=False) as client:
+            for index, key in enumerate(keys):
+                has_next_key = index + 1 < len(keys)
+                timeout = PRIMARY_TIMEOUT_WITH_BACKUP if has_next_key else REVIEW_TIMEOUT
+                try:
+                    reply = await generate_review(client, model, key, payload, timeout)
+                except HTTPException as failure:
+                    if has_next_key:
+                        continue
+                    if index == 0:
+                        raise
+                    raise HTTPException(failure.status_code, f'Both Gemini keys failed. {failure.detail}') from None
+                return {'verdict': reply.verdict, 'observation': reply.observation,
+                        'draft': reply.draft if reply.verdict == 'match' else '', 'model': model}
+    except TimeoutError:
+        raise HTTPException(504, 'Gemini review timed out.') from None
+
+
+async def generate_review(
+    client: httpx.AsyncClient, model: str, key: str, payload: dict, timeout: int,
+) -> ReviewResult:
+    try:
+        async with asyncio.timeout(timeout):
             result = await client.post(
                 f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
                 headers={'x-goog-api-key': key}, json=payload,
@@ -130,9 +164,8 @@ async def review(request: Request):
         reply = ReviewResult.model_validate_json(text)
         if reply.verdict == 'match' and not reply.draft:
             raise ValueError('Missing draft.')
+        return reply
     except (TimeoutError, httpx.TimeoutException):
         raise HTTPException(504, 'Gemini review timed out.') from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         raise HTTPException(502, 'Gemini review was unavailable or returned an invalid result.') from None
-    return {'verdict': reply.verdict, 'observation': reply.observation,
-            'draft': reply.draft if reply.verdict == 'match' else '', 'model': model}

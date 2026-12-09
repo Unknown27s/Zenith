@@ -11,8 +11,8 @@ Zenith Live Workflows is a planned SaaS product for continuous CCTV monitoring. 
 Open **`/#live-workflows`** or choose **Live Workflows** in the Zenith sidebar. Select a node to edit its settings. Enable the webcam or select a local file or sample, then optionally mark a region in the video monitor. Set the motion threshold in **Motion trigger** and select **Run workflow**. The execution history in the open page shows evidence and alert decisions.
 
 - **Local motion check** detects pixel changes and shows a standard motion alert. It keeps monitoring the webcam while the page is open until stopped.
-- **Gemini evidence review** sends a few timestamped stills only after a motion trigger and with the operator's consent. Set the visual criterion in **Evidence review** and the message instructions in **In-app alert**. A run handles up to three Gemini reviews. The Google AI Studio key stays on the server.
-- **Automatic fallback:** If the Gemini request fails (for example, because the key is missing, quota is reached, or the service times out), the run switches to local motion alerts. History labels these events as unverified by Gemini, and the browser sends no more review requests until a new run. A valid Gemini result of `no_match` or `unclear` still produces no alert.
+- **Gemini evidence review** sends a few timestamped stills only after a motion trigger and with the operator's consent. Set the visual criterion in **Evidence review** and the message instructions in **In-app alert**. A run handles up to three Gemini reviews. Google AI Studio keys stay on the server.
+- **Automatic fallback:** If the primary Gemini key is missing or a review fails, the server tries the optional backup key for the same review. If neither key completes the review, the run switches to local motion alerts. History labels these events as unverified by Gemini, and the browser sends no more review requests until a new run. A valid Gemini result of `no_match` or `unclear` still produces no alert and does not trigger a retry.
 
 To run the standalone FastAPI deployment locally:
 

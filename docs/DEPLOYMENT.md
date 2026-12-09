@@ -38,15 +38,15 @@ This is not a self-contained executable: Python/uv and first-install internet ar
 
 ## Vercel: Live Workflows demo and workspace frontend
 
-[Vercel supports FastAPI](https://vercel.com/docs/frameworks/backend/fastapi). The root `app.py` entrypoint serves the Vite build and one stateless endpoint, `POST /api/workflow-demo/review`. It needs no database, video worker, or camera credentials.
+[Vercel supports FastAPI](https://vercel.com/docs/frameworks/backend/fastapi). The root `app.py` entrypoint serves the Vite build, the stateless review endpoint, and the health check. It needs no database, video worker, or camera credentials.
 
 1. Import the repository root into Vercel. Use the **FastAPI** framework preset in `vercel.json` (change an existing Vite preset if necessary). Let `vercel.json` supply the build command and leave any old **Output Directory** dashboard override unset; `app.py` mounts `dist`.
-2. For real Gemini reviews, add **`GEMINI_API_KEY`** from Google AI Studio to the deployment environment. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`; set it if your project uses another image-capable Gemini model. Keep the key out of `VITE_` variables.
+2. In **Settings → Environment Variables**, add **`GEMINI_API_KEY`** (primary Google AI Studio key) and optionally **`GEMINI_BACKUP_API_KEY`** (a second key) to **Production**, and to **Preview** if you want Gemini there. Both keys are server-side; keep them out of `VITE_` variables. `GEMINI_MODEL` applies to both keys and defaults to `gemini-3.5-flash-lite`.
 3. Open **`/#live-workflows`**. Select a source such as **Sample footage** in **Video source**. In **Evidence review**, select **Gemini evidence review** and approve sharing evidence frames, then choose **Run workflow**.
 
-After changing an environment variable, redeploy so the new deployment picks it up. The default **Local motion check** works without a key. If Gemini fails during a run, the same workflow continues with labelled local motion alerts until restarted.
+After changing an environment variable, redeploy so the new deployment picks it up. For each Gemini review, the server tries the primary key first and tries the backup at most once if the primary is unavailable or fails. Gemini rate limits are [per Google project](https://ai.google.dev/gemini-api/docs/rate-limits), so two keys from the same project share quota. If no key completes the review, the workflow continues with labelled local motion alerts until restarted. The default **Local motion check** works without keys.
 
-Check the deployment at `https://YOUR-PROJECT.vercel.app/api/workflow-demo/health`. It returns `"status": "ok"` and `"gemini": "configured"` or `"not_configured"` without calling Google or exposing the key. A 404 means the deployment is not serving the FastAPI entrypoint (check the framework preset and that `app.py` is at the repository root).
+Check the deployment at `https://YOUR-PROJECT.vercel.app/api/workflow-demo/health`. It returns `"status": "ok"`, `"gemini": "configured"` or `"not_configured"`, and `"backup_configured": true` when two distinct keys are configured. This check neither calls Google nor exposes the keys. On an active deployment, check the framework preset and repository root if this route returns 404.
 
 Gemini reviews have no app-level login. If the deployment is public, anyone who can reach the endpoint can use the demo's Gemini quota. The browser's per-run cap does not apply to direct requests.
 
