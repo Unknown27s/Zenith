@@ -95,6 +95,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             );
           })}
+          <a href="#live-workflows" className="flex items-center gap-gutter-md px-gutter-md py-gutter-sm rounded font-label text-label-lg text-on-surface-variant hover:bg-surface-container-low">
+            <span className="material-symbols-outlined text-title-md" aria-hidden="true">account_tree</span>
+            <span>Live Workflows</span>
+          </a>
         </nav>
       </div>
 

@@ -25,6 +25,7 @@ from .schemas import Action, CameraInputRequest, CameraRequest, CameraRuleReques
 from . import camera, vision, live_preview, preferences, proposal, streams
 from .models import ACTION_UPLOAD, action_checkpoint, model_status
 from .alerts import telegram_probe, telegram_send
+from .demo_workflows import router as demo_workflows_router
 
 log = logging.getLogger('zenith')
 logging.basicConfig(level=logging.INFO)
@@ -41,6 +42,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title='Zenith monitoring', version='0.1.0', lifespan=lifespan)
+app.include_router(demo_workflows_router)
 app.add_middleware(CORSMiddleware, allow_origins=os.getenv('ZENITH_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173').split(','), allow_methods=['GET', 'POST'], allow_headers=['Authorization', 'Content-Type', 'ngrok-skip-browser-warning'], expose_headers=['X-Captured-At', 'X-Predicted-At'])
 security = HTTPBearer(auto_error=False)
 

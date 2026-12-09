@@ -1,4 +1,4 @@
-import React, { Component, type ErrorInfo, type ReactNode } from 'react';
+import React, { Component, lazy, Suspense, useSyncExternalStore, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import '@fontsource/inter/latin-400.css';
@@ -9,6 +9,21 @@ import './theme.css';
 import './styles.css';
 import './readability.css';
 import './workspace.css';
+
+const LiveWorkflows = lazy(() => import('./features/live-workflows/LiveWorkflows'));
+
+function subscribeToHash(update: () => void) {
+  window.addEventListener('hashchange', update);
+  return () => window.removeEventListener('hashchange', update);
+}
+
+function Dashboard() {
+  const hash = useSyncExternalStore(subscribeToHash, () => window.location.hash);
+  if (hash === '#live-workflows') {
+    return <Suspense fallback={<main className="p-8" role="status">Loading Live Workflows…</main>}><LiveWorkflows/></Suspense>;
+  }
+  return <App/>;
+}
 
 class ErrorBoundary extends Component<{children: ReactNode}, {error: boolean}> {
   state = { error: false };
@@ -33,7 +48,7 @@ class ErrorBoundary extends Component<{children: ReactNode}, {error: boolean}> {
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      <Dashboard />
     </ErrorBoundary>
   </React.StrictMode>
 );

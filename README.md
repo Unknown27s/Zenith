@@ -1,12 +1,10 @@
 # Zenith · Evidence-led CCTV & carbon workspace
 
-[![Deploy frontend with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FUnknown27s%2FZenith&env=VITE_API_BASE_URL&envDescription=Public%20HTTPS%20backend%20origin%20only%3B%20never%20put%20API%20keys%20here&envLink=https%3A%2F%2Fgithub.com%2FUnknown27s%2FZenith%2Fblob%2Fmain%2Fdocs%2FDEPLOYMENT.md)
-
-**Vercel deploys the frontend only.** Set `VITE_API_BASE_URL` to your persistent HTTPS FastAPI backend's origin, and add your exact Vercel site origin to backend `ZENITH_ORIGINS`. Keep the API/worker and evidence storage running separately. Never add NVIDIA keys, database passwords or operator keys as frontend build variables. See [deployment instructions](docs/DEPLOYMENT.md).
-
 Laptop-first React + FastAPI application with real file-analysis worker, private evidence and transparent operational carbon estimates. Isolated smoke scripts are available in `scripts/smoke_video.py` and `scripts/smoke_services.py`.
 
 **Start here: [HOW_TO_RUN.md](HOW_TO_RUN.md)** — prerequisites, one-command startup, demo videos, input-specific YOLO settings, Supabase/NVIDIA secrets and deployment limits.
+
+**[Zenith Live Workflows](docs/README_LIVE_WORKFLOWS.md)** — an n8n-style workspace for webcam and video workflows, with a roadmap for always-on CCTV monitoring.
 
 ## One-command start / share with another computer
 
@@ -18,7 +16,7 @@ Requires Python 3.12 or `uv`, plus Node.js 22+ if the UI needs building. The por
 
 Create a shareable release with `npm run build` followed by `python scripts/package_portable.py`; share `artifacts/zenith-portable.zip`. Secrets, recordings, databases and installed dependencies are excluded. See [deployment and Supabase setup](docs/DEPLOYMENT.md).
 
-Vercel frontend configuration is included, **not deployed**. Supabase is the recommended hosted database path, **not connected**; its Auth/Storage integrations are future work. Demo dataset links are available in the website's **Demo Footage** option; see [sources and reuse caveats](docs/DEMO_FOOTAGE.md). NVIDIA vision API findings are in [docs/VISION_API.md](docs/VISION_API.md).
+Supabase is the recommended hosted database path; Auth and Storage integrations are future work. Demo dataset links are available in the website's **Demo Footage** option; see [sources and reuse caveats](docs/DEMO_FOOTAGE.md). NVIDIA vision API findings are in [docs/VISION_API.md](docs/VISION_API.md).
 
 ## Run on your laptop
 

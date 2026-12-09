@@ -213,7 +213,7 @@ Share `artifacts/zenith-portable.zip`. The built UI and licensed example clips a
 
 ## Vercel and Colab
 
-- **Vercel:** `vercel.json` deploys the frontend. Keep a persistent HTTPS backend/worker on a suitable host or an intentionally exposed laptop tunnel. Set public `VITE_API_BASE_URL` to that backend origin and allow the exact Vercel origin in backend `ZENITH_ORIGINS`. Never put database/provider secrets in frontend build variables. Vercel is not hosting this worker or local evidence database. No deployment has been performed automatically.
+- **Vercel:** `vercel.json` serves the frontend and the stateless FastAPI Gemini review endpoint for [Live Workflows](docs/README_LIVE_WORKFLOWS.md). The full workspace still needs a persistent HTTPS backend and worker. Set public `VITE_API_BASE_URL` to that backend origin and allow the exact Vercel origin in backend `ZENITH_ORIGINS`. Keep provider and database keys server-side. No deployment has been performed automatically.
 - **Colab:** see `docs/COLAB.md` and `notebooks/Zenith_Colab.ipynb`. The code-only package excludes the licensed demo videos; download an example locally and upload it through the notebook. Observe Colab's interactive-compute policies. It is not persistent SaaS hosting.
 
 ## Other useful commands

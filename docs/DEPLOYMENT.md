@@ -36,18 +36,23 @@ The small public, licensed **example clips** and their attribution notices are i
 
 This is not a self-contained executable: Python/uv and first-install internet are still required. Signed native installers would be a later packaging step.
 
-## Vercel: frontend deployment
+## Vercel: Live Workflows demo and workspace frontend
 
-The repository includes `vercel.json` for the Vite frontend. Hash navigation needs no catch-all path rewrite. No Vercel project/deployment has been created automatically.
+[Vercel supports FastAPI](https://vercel.com/docs/frameworks/backend/fastapi). The root `app.py` entrypoint serves the Vite build and one stateless endpoint, `POST /api/workflow-demo/review`. It needs no database, video worker, or camera credentials.
 
-1. Create your own GitHub repository and push the source (never `.env`, data, secrets or model files). This workspace is not currently a git repository; no repository or commit has been created for you.
-2. In Vercel, import the repository. Use framework **Vite**, build `npm run build`, output `dist`.
-3. Optionally set public **`VITE_API_BASE_URL=https://YOUR_BACKEND_ORIGIN`** before building. It is an origin only, without `/api`. This value is public; do not put a provider/database key in any `VITE_` variable.
-4. Keep the persistent FastAPI/worker on your laptop or a suitable persistent compute host. The browser connects **directly** to that HTTPS backend; video uploads do not pass through a Vercel Function.
-5. If using your laptop for an external demo, create an authenticated HTTPS tunnel with your chosen provider. Keep the app's operator bearer key protection and upload limits. Add the exact Vercel site origin to backend `ZENITH_ORIGINS`, then restart the backend. A static frontend stays available when the laptop is off, but analysis/data will not.
-6. In the deployed site Connection Settings, confirm the backend origin and enter the operator key locally. Provider/database credentials remain server-side. API origin can also be overridden for that browser tab.
+1. Import the repository root into Vercel. Use the **FastAPI** framework preset in `vercel.json` (change an existing Vite preset if necessary). Let `vercel.json` supply the build command and leave any old **Output Directory** dashboard override unset; `app.py` mounts `dist`.
+2. For real Gemini reviews, add **`GEMINI_API_KEY`** from Google AI Studio to the deployment environment. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`; set it if your project uses another image-capable Gemini model. Keep the key out of `VITE_` variables.
+3. Open **`/#live-workflows`**. Select a source such as **Sample footage** in **Video source**. In **Evidence review**, select **Gemini evidence review** and approve sharing evidence frames, then choose **Run workflow**.
 
-Vercel Functions currently have a 4.5 MB request/response payload limit and non-persistent filesystem state. They are not a drop-in host for this 100 MB upload endpoint, SQLite/evidence directory or long-running worker. An NVIDIA key does not change those platform constraints. A public tunnel plus the single-operator demo is not production tenant security; do not admit arbitrary customer footage.
+After changing an environment variable, redeploy so the new deployment picks it up. The default **Local motion check** works without a key. If Gemini fails during a run, the same workflow continues with labelled local motion alerts until restarted.
+
+Gemini reviews have no app-level login. If the deployment is public, anyone who can reach the endpoint can use the demo's Gemini quota. The browser's per-run cap does not apply to direct requests.
+
+### Connect the full workspace
+
+Set the public `VITE_API_BASE_URL` to the persistent backend's HTTPS origin (without `/api`) before building. Add the exact Vercel origin to backend `ZENITH_ORIGINS` and enter the operator key in Connection Settings. Demo requests stay on the Vercel origin; source uploads, data, and analysis for the full workspace go directly to the persistent backend.
+
+Vercel Functions have [request size and execution time limits](https://vercel.com/docs/functions/limitations). Keep the existing upload API, SQLite/evidence storage, and continuous camera worker on persistent compute. The Vercel demo sends only a few compressed stills per event.
 
 ## Recommended hosted database: Supabase
 
