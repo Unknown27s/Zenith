@@ -46,7 +46,11 @@ This is not a self-contained executable: Python/uv and first-install internet ar
 
 After changing an environment variable, redeploy so the new deployment picks it up. For each Gemini review, the server tries the primary key first and tries the backup at most once if the primary is unavailable or fails. Gemini rate limits are [per Google project](https://ai.google.dev/gemini-api/docs/rate-limits), so two keys from the same project share quota. If no key completes the review, the workflow continues with labelled local motion alerts until restarted. The default **Local motion check** works without keys.
 
-Check the deployment at `https://YOUR-PROJECT.vercel.app/api/workflow-demo/health`. It returns `"status": "ok"`, `"gemini": "configured"` or `"not_configured"`, and `"backup_configured": true` when two distinct keys are configured. This check neither calls Google nor exposes the keys. On an active deployment, check the framework preset and repository root if this route returns 404.
+Open **Health & settings → Run health checks**. **Backend API** verifies the deployed FastAPI demo; **Gemini (Live Workflows)** asks Google for model metadata using each distinct configured key. It sends no evidence or generation requests. Model metadata does not establish inference quota or successful review.
+
+You can check the demo directly at `https://YOUR-PROJECT.vercel.app/api/health` (or `/api/workflow-demo/health`). A healthy deployment returns `"status": "ok"` and `"service": "zenith-live-workflows"`. If both routes return 404, check that Vercel uses the FastAPI preset and that the project root contains `app.py`. If the API responds but Gemini fails, check `/api/workflow-demo/gemini/status` for key access, model, or rate-limit errors.
+
+The demo deployment has no workspace database, operator sessions, or analysis worker. A 404 on `/api/ready` or `/api/status` is expected there. Do not put the demo's own Vercel URL into the workspace API origin field.
 
 Gemini reviews have no app-level login. If the deployment is public, anyone who can reach the endpoint can use the demo's Gemini quota. The browser's per-run cap does not apply to direct requests.
 

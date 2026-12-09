@@ -7,6 +7,7 @@ interface DashboardLayoutProps {
   currentPage: Page;
   onNavigate: (page: Page) => void;
   connected?: boolean;
+  connecting?: boolean;
   unacknowledgedIncidentsCount?: number;
   isAdmin?: boolean;
   workerOnline?: boolean;
@@ -17,6 +18,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   currentPage,
   onNavigate,
   connected = true,
+  connecting = false,
   unacknowledgedIncidentsCount = 0,
   isAdmin = false,
   workerOnline = false,
@@ -33,7 +35,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         workerOnline={workerOnline}
       />
       <div className="flex-1 min-w-0 flex flex-col">
-        <Header currentPage={currentPage} connected={connected} onNavigate={onNavigate} />
+        <Header currentPage={currentPage} connected={connected} connecting={connecting} onNavigate={onNavigate} />
         <main className="flex-1 p-gutter-xl max-w-[1200px] w-full mx-auto flex flex-col gap-gutter-xl">
           {children}
         </main>

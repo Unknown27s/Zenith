@@ -9,6 +9,7 @@ const base = process.env.ZENITH_UI_URL || 'http://127.0.0.1:5182';
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 let sent = 0, previewed = 0, telegramProbed = 0, modelUnavailable = false, unauthorized = false;
+let demoOnly = false, workspaceChecks = 0, geminiChecks = 0;
 const status = {
   is_admin: true, worker_online: true, worker_age_seconds: 2,
   storage_used_mb: 12, storage_limit_mb: 500, email_mode: 'preview',
@@ -23,8 +24,19 @@ await page.addInitScript(() => sessionStorage.setItem('zenith.key', 'offline-bro
 await page.route('**/api/**', async route => {
   const path = new URL(route.request().url()).pathname.slice(4);
   const fulfill = (body, code = 200) => route.fulfill({status: code, contentType: 'application/json', body: JSON.stringify(body)});
-  if (path === '/health') return fulfill({status: 'ok', service: 'zenith'});
-  if (path === '/ready') return fulfill({database: {ready: true, detail: 'Application database is reachable'}});
+  if (path === '/health') return demoOnly ? fulfill({detail: 'Not Found'}, 404) : fulfill({status: 'ok', service: 'zenith'});
+  if (path === '/workflow-demo/health') return fulfill({status: 'ok', service: 'zenith-live-workflows'});
+  if (path === '/workflow-demo/gemini/status') {
+    geminiChecks++;
+    assert.equal(route.request().method(), 'GET');
+    assert.equal(route.request().headers().authorization, undefined);
+    return fulfill({status: demoOnly ? 'degraded' : 'ok', model: 'gemini-example',
+      detail: demoOnly ? 'Primary: access denied. Backup: Model access verified.' : 'Primary: Model access verified.'});
+  }
+  if (path === '/ready') {
+    workspaceChecks++;
+    return fulfill({database: {ready: true, detail: 'Application database is reachable'}});
+  }
   if (path === '/status') return unauthorized ? fulfill({detail: 'Operator access required'}, 401) : fulfill(status);
   if (path === '/vision/status') return fulfill({...status.vision, reachable: true,
     model_access: !modelUnavailable, detail: modelUnavailable ? 'Model access denied' : 'Configured model is listed'});
@@ -47,7 +59,8 @@ try {
   await page.getByRole('button', {name: 'Run health checks', exact: true}).click();
   await health.getByText(/checks passed · checked/).waitFor();
   assert.match(await row('Backend API').innerText(), /Passed/);
-  assert.match(await row('Jev / vision provider').innerText(), /Passed/);
+  assert.match(await row('Vision review provider').innerText(), /Passed/);
+  assert.match(await row('Gemini (Live Workflows)').innerText(), /Passed/);
   assert.match(await row('Telegram bot').innerText(), /Passed/);
   assert.match(await row('YouTube / camera stream').innerText(), /Needs attention/);
   assert.equal(sent, 0, 'Health checks must never send alerts');
@@ -58,7 +71,7 @@ try {
   modelUnavailable = true;
   await page.getByRole('button', {name: 'Run health checks', exact: true}).click();
   await health.getByText(/checks passed · checked/).waitFor();
-  assert.match(await row('Jev / vision provider').innerText(), /Failed/);
+  assert.match(await row('Vision review provider').innerText(), /Failed/);
   assert.match(await row('Backend API').innerText(), /Passed/);
   page.once('dialog', dialog => dialog.dismiss());
   await page.getByRole('button', {name: 'Send test Telegram alert', exact: true}).click();
@@ -77,7 +90,7 @@ try {
   await health.getByText(/checks passed · checked/).waitFor();
   assert.equal(telegramProbed, previousProbes);
   assert.equal(await page.getByRole('button', {name: 'Send test Telegram alert', exact: true}).count(), 0);
-  assert.match(await row('Telegram bot').innerText(), /administrator key/);
+  assert.match(await row('Telegram bot').innerText(), /main workspace/);
   console.log('PASS: operator access cannot probe or send Telegram messages');
 
   status.camera.configured = false;
@@ -85,7 +98,7 @@ try {
   await page.reload({waitUntil: 'domcontentloaded'});
   await page.getByText('Camera sources', {exact: true}).click();
   await page.getByText('No network source configured.', {exact: false}).waitFor();
-  assert.equal(await page.getByRole('button', {name: 'Preview stream', exact: true}).isEnabled(), false);
+  assert.equal(await page.getByRole('button', {name: /Get preview frame/}).isEnabled(), false);
   console.log('PASS: unconfigured stream exposes setup instructions, not hidden controls');
 
   unauthorized = true;
@@ -95,6 +108,16 @@ try {
   await health.getByText(/checks passed · checked/).waitFor();
   assert.match(await row('Backend API').innerText(), /Passed/);
   assert.match(await row('Analysis worker').innerText(), /Operator access required/);
+  demoOnly = true;
+  const previousWorkspaceChecks = workspaceChecks;
+  await page.getByRole('button', {name: 'Run health checks', exact: true}).click();
+  await health.getByText(/checks passed · checked/).waitFor();
+  assert.match(await row('Backend API').innerText(), /Passed.*Live Workflows demo API/s);
+  assert.match(await row('Database').innerText(), /Workspace only/);
+  assert.match(await row('Analysis worker').innerText(), /Workspace only/);
+  assert.match(await row('Gemini (Live Workflows)').innerText(), /Needs attention.*Backup: Model access verified/s);
+  assert.equal(workspaceChecks, previousWorkspaceChecks);
+  assert.ok(geminiChecks > 0);
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
   assert.deepEqual(errors, []);

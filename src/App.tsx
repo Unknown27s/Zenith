@@ -180,6 +180,7 @@ export default function App() {
       currentPage={page}
       onNavigate={navigate}
       connected={connected}
+      connecting={connecting}
       unacknowledgedIncidentsCount={unackCount}
       isAdmin={!!data.status?.is_admin}
       workerOnline={!!data.status?.worker_online}
@@ -415,10 +416,10 @@ function Settings({ data, connected, notify, refresh }: Props) {
           <div className="flex items-start justify-between">
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-headline-md text-on-surface font-semibold">
-                Backend connection
+                Workspace backend connection
               </h2>
               <p className="font-body text-body-sm text-on-surface-variant">
-                The key stays in this browser tab’s session storage.
+                Connect a persistent backend for saved cameras, incidents and reports. The Live Workflows browser demo does not need an operator key.
               </p>
             </div>
             <span

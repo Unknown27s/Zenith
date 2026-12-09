@@ -17,6 +17,7 @@ MAX_BODY = 450_000
 DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 REVIEW_TIMEOUT = 22
 PRIMARY_TIMEOUT_WITH_BACKUP = 11
+MODELS_URL = 'https://generativelanguage.googleapis.com/v1beta/models'
 
 
 class EvidenceFrame(BaseModel):
@@ -43,31 +44,72 @@ class ReviewResult(BaseModel):
     draft: str = Field(max_length=500)
 
 
-def gemini_settings() -> tuple[str, list[str]]:
+def gemini_settings() -> tuple[str, dict[str, str]]:
     model = os.getenv('GEMINI_MODEL', '').strip() or DEFAULT_MODEL
-    keys = []
-    for name in ('GEMINI_API_KEY', 'GEMINI_BACKUP_API_KEY'):
-        key = os.getenv(name, '').strip()
-        if key and key not in keys:
-            keys.append(key)
-    if not re.fullmatch(r'gemini-[a-z0-9.-]{1,80}', model):
-        keys = []
+    keys = {}
+    for slot, env in (('primary', 'GEMINI_API_KEY'), ('backup', 'GEMINI_BACKUP_API_KEY')):
+        key = os.getenv(env, '').strip()
+        if key and key not in keys.values():
+            keys[slot] = key
     return model, keys
+
+
+def valid_gemini_model(model: str) -> bool:
+    return re.fullmatch(r'gemini-[a-z0-9.-]{1,80}', model) is not None
 
 
 @router.get('/health')
 async def health():
     model, keys = gemini_settings()
+    configured = bool(keys) and valid_gemini_model(model)
     return {'status': 'ok', 'service': 'zenith-live-workflows',
-            'gemini': 'configured' if keys else 'not_configured',
-            'backup_configured': len(keys) == 2,
-            'model': model if keys else None}
+             'gemini': 'configured' if configured else 'not_configured',
+             'backup_configured': configured and len(keys) == 2,
+             'model': model if configured else None}
+
+
+async def probe_gemini_key(client: httpx.AsyncClient, model: str, key: str):
+    try:
+        async with asyncio.timeout(6):
+            result = await client.get(f'{MODELS_URL}/{model}', headers={'x-goog-api-key': key})
+        if result.status_code in {400, 401, 403}:
+            return False, 'Google rejected access; check the API key and project restrictions.'
+        if result.status_code == 404:
+            return False, 'The model was not found or is unavailable to this project.'
+        if result.status_code == 429:
+            return False, 'Google rate-limited the model check.'
+        result.raise_for_status()
+        methods = result.json().get('supportedGenerationMethods')
+        if not isinstance(methods, list) or 'generateContent' not in methods:
+            return False, 'The model did not report support for evidence review requests.'
+        return True, 'Model access verified.'
+    except (TimeoutError, httpx.TimeoutException):
+        return False, 'Google did not respond in time.'
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False, 'The server could not verify model access with Google.'
+
+
+@router.get('/gemini/status')
+async def gemini_status():
+    """Check both distinct keys via model metadata only, without sending evidence or prompts."""
+    model, keys = gemini_settings()
+    if not keys:
+        return {'status': 'not_configured', 'detail': 'Set GEMINI_API_KEY on the server that hosts Live Workflows.'}
+    if not valid_gemini_model(model):
+        return {'status': 'error', 'detail': 'GEMINI_MODEL must be a Gemini model ID, without the models/ prefix.'}
+    async with httpx.AsyncClient(timeout=6, trust_env=False) as client:
+        results = await asyncio.gather(*(probe_gemini_key(client, model, key) for key in keys.values()))
+    usable = sum(ok for ok, _ in results)
+    status = 'error' if not usable else 'ok' if usable == len(keys) else 'degraded'
+    detail = ' '.join(f'{slot.capitalize()}: {message}' for slot, (_, message) in zip(keys, results))
+    return {'status': status, 'model': model, 'detail': detail}
 
 
 @router.post('/review')
 async def review(request: Request):
-    model, keys = gemini_settings()
-    if not keys:
+    model, configured_keys = gemini_settings()
+    keys = list(configured_keys.values())
+    if not keys or not valid_gemini_model(model):
         raise HTTPException(503, 'Gemini review is not configured.')
     if request.headers.get('content-type', '').split(';')[0].strip() != 'application/json':
         raise HTTPException(415, 'Expected JSON evidence.')
@@ -149,7 +191,7 @@ async def generate_review(
     try:
         async with asyncio.timeout(timeout):
             result = await client.post(
-                f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+                f'{MODELS_URL}/{model}:generateContent',
                 headers={'x-goog-api-key': key}, json=payload,
             )
         if result.status_code == 429:

@@ -4,6 +4,7 @@ import type { Page } from '../../types';
 interface HeaderProps {
   currentPage: Page;
   connected?: boolean;
+  connecting?: boolean;
   onNavigate?: (page: Page) => void;
 }
 
@@ -20,18 +21,18 @@ const pageLabels: Record<Page, string> = {
   settings: 'Health & settings',
 };
 
-export const Header: React.FC<HeaderProps> = ({ currentPage, connected = true, onNavigate }) => {
+export const Header: React.FC<HeaderProps> = ({ currentPage, connected = true, connecting = false, onNavigate }) => {
   return (
-    <header className="sticky top-0 z-20 bg-surface-container-lowest border-b border-outline-variant px-gutter-xl py-gutter-md flex items-center justify-between gap-gutter-lg">
+    <header className="sticky top-0 z-20 bg-surface-container-lowest border-b border-outline-variant px-gutter-xl py-gutter-md flex flex-wrap items-center justify-between gap-gutter-sm sm:gap-gutter-lg">
       <div className="flex items-center gap-gutter-sm font-body text-body-sm text-on-surface-variant">
-        <span>Workspace</span>
-        <span aria-hidden="true">&gt;</span>
+        <span className="hidden sm:inline">Workspace</span>
+        <span className="hidden sm:inline" aria-hidden="true">&gt;</span>
         <span className="font-label text-label-md text-on-surface font-medium">
           {pageLabels[currentPage] || 'Workspace'}
         </span>
       </div>
 
-      <div className="flex items-center gap-gutter-md">
+      <div className="flex flex-wrap items-center gap-gutter-sm sm:gap-gutter-md">
         {connected ? (
           <span
             role="status"
@@ -46,7 +47,7 @@ export const Header: React.FC<HeaderProps> = ({ currentPage, connected = true, o
             className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full bg-warning-container text-on-warning-container font-label text-label-md font-medium"
           >
             <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true"></span>
-            <span>Connecting...</span>
+            <span>{connecting ? 'Connecting…' : 'Workspace disconnected'}</span>
           </span>
         )}
 
